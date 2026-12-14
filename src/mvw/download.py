@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import contextlib
 import shutil
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import httpx
-
-from mvw.models import MediathekResult
+if TYPE_CHECKING:
+    import httpx
 
 ProgressCb = Callable[[int, "int | None"], None]
 
@@ -27,11 +26,11 @@ def is_hls(url: str) -> bool:
     return ".m3u8" in url.split("?", 1)[0].lower()
 
 
-def verify_size(path: Path, expected: int, *, tolerance: int = 0) -> bool:
+def verify_size(path: Path, expected: int) -> bool:
     """Return True if ``path`` is a plausibly complete download.
 
     When ``expected`` is positive it is the byte oracle (the API ``size``):
-    the file must exist and its size must be within ``tolerance`` of it. When
+    the file must exist and its size must equal it. When
     ``expected`` is non-positive (e.g. HLS, where no reliable size exists),
     validity degrades to "exists and is non-empty".
     """
@@ -40,7 +39,7 @@ def verify_size(path: Path, expected: int, *, tolerance: int = 0) -> bool:
     except OSError:
         return False
     if expected > 0:
-        return abs(actual - expected) <= tolerance
+        return actual == expected
     return actual > 0
 
 
@@ -53,6 +52,8 @@ def remote_size(url: str, *, client: httpx.Client | None = None) -> int | None:
     be determined or any network error occurs. Never raises — callers use it
     only as a hint.
     """
+    import httpx
+
     owns_client = client is None
     client = client or httpx.Client(timeout=30.0, follow_redirects=True)
     try:
@@ -83,11 +84,12 @@ def remote_size(url: str, *, client: httpx.Client | None = None) -> int | None:
             client.close()
 
 
-def pick_resolution(result: MediathekResult, preference: str) -> tuple[str, str]:
-    url, tier = result.resolve_video(preference)
-    if not url or not tier:
-        raise DownloadError("no video URL available for this entry")
-    return url, tier
+def _range_total(content_range: str | None) -> int | None:
+    prefix = "bytes */"
+    if content_range is None or not content_range.startswith(prefix):
+        return None
+    total = content_range[len(prefix) :]
+    return int(total) if total.isdigit() else None
 
 
 def download(
@@ -95,20 +97,22 @@ def download(
     dest: Path,
     *,
     on_progress: ProgressCb | None = None,
-    resume: bool = True,
     expected_size: int | None = None,
     client: httpx.Client | None = None,
 ) -> Path:
+    import httpx
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
 
     owns_client = client is None
     client = client or httpx.Client(timeout=60.0, follow_redirects=True)
+    resume = True
     downloaded = 0
     total: int | None = None
     try:
         # At most two passes: one resume attempt, then a clean restart if the
-        # server's 206 total disagrees with the known expected size.
+        # server's 206 total or 416 size disagrees with the .part or expected size.
         for _attempt in range(2):
             existing = part.stat().st_size if (resume and part.exists()) else 0
             headers = {}
@@ -117,6 +121,18 @@ def download(
                 headers["Range"] = f"bytes={existing}-"
                 mode = "ab"
             with client.stream("GET", url, headers=headers) as resp:
+                if resp.status_code == 416 and existing:
+                    # The .part is not a prefix of what the server has: read the
+                    # real size from "Content-Range: bytes */N".
+                    size = _range_total(resp.headers.get("content-range"))
+                    if size is None or existing < size:
+                        raise DownloadError(f"HTTP 416 downloading {url}")
+                    if existing == size and expected_size in (None, 0, size):
+                        downloaded = existing
+                        total = size
+                        break
+                    resume = False
+                    continue
                 if resp.status_code not in (200, 206):
                     raise DownloadError(f"HTTP {resp.status_code} downloading {url}")
                 if resp.status_code == 200:
@@ -194,13 +210,18 @@ def download_hls(
         # HLS has no known total, so report bytes written so far against an
         # indeterminate total (None) to drive a live size/speed display.
         if on_progress is not None:
-            with contextlib.suppress(OSError):
-                on_progress(part.stat().st_size, None)
+            try:
+                size = part.stat().st_size
+            except OSError:
+                size = 0
+            on_progress(size, None)
 
     # Stream ffmpeg's chatty stderr to a temp file rather than a PIPE we never
     # read; an unread PIPE can fill its buffer and deadlock the child.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errf:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errf)
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf
+        )
         try:
             last_size = -1
             last_change = time.monotonic()

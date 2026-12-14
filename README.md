@@ -84,6 +84,9 @@ mvw search QUERY
            [--future] [--limit N] [--offset N] [--json]
 ```
 
+Results go to stdout, so `mvw search --json` pipes cleanly. The progress
+spinner and errors go to stderr.
+
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--channel` | — | Filter by channel (structured flag, not query syntax) |
@@ -95,7 +98,7 @@ mvw search QUERY
 | `--sort` | `timestamp` | Sort field |
 | `--order` | `desc` | Sort order (`asc` or `desc`) |
 | `--future` | off | Include not-yet-aired entries |
-| `--limit` | 15 | Number of results to fetch |
+| `--limit` | 15 | Number of results to fetch (at least 1) |
 | `--offset` | 0 | Pagination offset |
 | `--json` | off | Emit raw JSON to stdout (scripting-friendly) |
 
@@ -116,9 +119,10 @@ mvw download QUERY
              [--min-duration MIN] [--max-duration MAX]
              [--season] [--dry-run]
              [--resolution low|medium|high|best]
-             [--output DIR] [-o DIR] [--template STR]
+             [-o|--output DIR] [--template STR]
              [--exclude TERM ...] [--dedup] [--latest-season]
              [--season-number N] [--subtitles] [--force] [--limit N]
+             [--jobs N]
 ```
 
 | Option | Default | Description |
@@ -133,13 +137,14 @@ mvw download QUERY
 | `--resolution` | `best` | Resolution preference: `low`, `medium`, `high`, or `best` |
 | `--output`, `-o` | config default | Output directory |
 | `--template` | Plex default | Custom filename template (see below) |
-| `--exclude` | — | Regex to exclude entries from title/topic/description (repeatable) |
+| `--exclude` | — | Case-insensitive regex; drops entries that match in title, topic or description (repeatable) |
 | `--dedup` | off | Remove near-duplicate entries, keeping the highest-quality copy |
 | `--latest-season` | off | Keep only entries from the highest detected season |
 | `--season-number` | — | Override detected season number |
-| `--subtitles` | off | Also fetch subtitles, saved as `<video>.de.<ext>` sidecars |
-| `--limit` | 200 | Maximum number of entries to resolve |
+| `--subtitles` | off | Also fetch subtitles, saved as `<video>.de.<ext>` sidecars; a missing subtitle is fetched even when the video already exists |
+| `--limit` | 200 | Maximum number of entries to resolve (at least 1) |
 | `--force` | off | Redownload every matched entry even if a valid file already exists |
+| `--jobs` | 4 | Parallel downloads and existence checks, from 1 to 16 |
 
 #### Download behavior and verification
 
@@ -157,6 +162,21 @@ the temporary `.part` file is promoted to its final name (this now applies to
 HLS too, which is muxed to a `.part` and promoted only after ffmpeg succeeds),
 so an interrupted transfer never leaves a corrupt final file. A run ends with a
 summary line, e.g. `Done: 8 downloaded, 5 skipped, 2 redownloaded, 1 failed`.
+
+`--jobs N` runs up to N entries at once over one shared connection pool
+(connect timeout 10 s, read timeout 60 s). Status lines appear in completion
+order. Ctrl-C stops the running transfers and keeps their `.part` files. The
+next run resumes the plain HTTP downloads. HLS entries restart from the
+beginning. If the server answers HTTP 416 for a resume, an
+oversized `.part` file restarts and a complete one is used as is.
+
+Two targets with the same path, compared without regard to case on every
+platform, count as duplicates. The second is skipped with a warning. A
+file-system error on one entry counts as a failure and the run goes on.
+
+Output streams: `search`, `info`, `config`, `--version` and the `--dry-run`
+plan are results and go to stdout. The progress display, status lines,
+warnings, error panels and the `Done:` summary go to stderr.
 
 #### Filename template
 
@@ -238,6 +258,11 @@ mvw config path              # Print the path to config.toml
 Available keys: `download_dir`, `template`, `resolution`, `user_agent`,
 `page_size`, `request_timeout`.
 
+`page_size` is an integer of at least 1 (default 500). `request_timeout` is a
+number above 0. The other four keys are text. A value of the wrong type or
+range is a config error with exit code 2, and the message names the key.
+`config set` stores `true` and `false` as text for the text keys.
+
 CLI flags always override config file values, which override built-in defaults.
 
 ### `mvw --version`
@@ -250,8 +275,8 @@ Print the installed version (`-V` for short).
 |------|-----------|
 | 0 | Success or no results |
 | 2 | Invalid input or config (bad template, regex, config file/key/value), API error, HTTP error, or network failure after retries |
-| 4 | HLS entry encountered but ffmpeg is not installed |
-| 5 | Partial/interrupted download failure |
+| 4 | HLS entry encountered but ffmpeg is not installed; wins over 5 |
+| 5 | At least one download failed |
 
 ## Contributing and releasing
 

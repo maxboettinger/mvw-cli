@@ -12,6 +12,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Coverage gate in CI (`pytest-cov`, ≥ 90%) and a single `all-green` status
   check that branch protection on `main` requires.
 - Dependabot keeps GitHub Actions SHA pins and Python dependencies updated.
+- `download --jobs N` (default 4, 1 to 16) runs downloads and existence checks
+  in parallel over one shared connection pool.
+- `uv run python scripts/bench.py` compares size, speed and complexity with
+  `bench/baseline.json`.
+
+### Changed
+
+- Results go to stdout (search table, JSON, info, config, `--version`, the
+  dry-run plan). Progress, status lines, warnings and the `Done:` summary go to
+  stderr.
+- `download` asks the API only for the rows it needs. The default `page_size`
+  is now 500.
+- `--limit` must be at least 1 on `search` and `download`.
+- Downloads use connect timeout 10 s and read timeout 60 s.
+- Commands that do not use the network no longer load `httpx` at start-up.
+- Two download targets that differ only in case count as duplicates on every
+  platform. The second is skipped with a warning.
+- `--subtitles` now also fetches a missing subtitle when the video already
+  exists.
+- A file-system error on one entry counts as a failed download and the run
+  goes on.
+- Ctrl-C stops running transfers and keeps the `.part` files of HTTP downloads
+  for resume. HLS entries restart from the beginning.
+- A config value of the wrong type or range is a config error at load (exit
+  code 2) and names the key.
+
+### Fixed
+
+- HTTP 416 on resume: an oversized `.part` file restarts, a complete one is
+  used.
+- ffmpeg runs without terminal input.
+- `config set` keeps `true` and `false` as text for text keys. Set the key
+  again to repair a `template = true` written by an older version.
 
 ## [0.3.0] - 2026-07-09
 

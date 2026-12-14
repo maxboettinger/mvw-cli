@@ -4,8 +4,6 @@ import json
 import time
 from collections.abc import Iterator
 
-import httpx
-
 from mvw import __version__
 from mvw.models import MediathekResult, QueryInfo, QueryResult
 
@@ -30,6 +28,8 @@ class MediathekClient:
         self.backoff_base = backoff_base
 
     def query(self, payload: dict) -> QueryResult:
+        import httpx
+
         headers = {"Content-Type": "text/plain", "User-Agent": self.user_agent}
         body = json.dumps(payload)
         last_err = ""
@@ -64,12 +64,13 @@ class MediathekClient:
         raise MediathekError(f"request failed after {self.retries + 1} attempts: {last_err}")
 
     def iter_all(
-        self, payload: dict, page_size: int = 50, cap: int | None = None
+        self, payload: dict, page_size: int, cap: int | None = None
     ) -> Iterator[MediathekResult]:
         offset = int(payload.get("offset", 0))
         yielded = 0
         while True:
-            page = dict(payload, offset=offset, size=page_size)
+            size = page_size if cap is None else min(page_size, cap - yielded)
+            page = dict(payload, offset=offset, size=size)
             result = self.query(page)
             if not result.results:
                 return

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import tomllib
 from pathlib import Path
 
@@ -13,12 +14,9 @@ DEFAULTS: dict = {
     "template": DEFAULT_TEMPLATE,
     "resolution": "best",
     "user_agent": f"mvw/{__version__}",
-    "page_size": 50,
+    "page_size": 500,
     "request_timeout": 30.0,
 }
-
-_INT_KEYS = {"page_size"}
-_FLOAT_KEYS = {"request_timeout"}
 
 
 class ConfigError(Exception):
@@ -37,26 +35,48 @@ def _read_file(path: Path) -> dict:
         raise ConfigError(f"could not read config file {path}: {exc}") from exc
 
 
+def _check(key: str, value):
+    """Return value if it has the type and range of the key's default."""
+    default = DEFAULTS[key]
+    if isinstance(default, str):
+        if not isinstance(value, str):
+            raise ConfigError(f"{key} must be text, got {value!r}")
+    elif isinstance(default, int):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigError(f"{key} must be an integer, got {value!r}")
+        if value < 1:
+            raise ConfigError(f"{key} must be at least 1, got {value!r}")
+    else:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigError(f"{key} must be a number, got {value!r}")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite or value <= 0:
+            raise ConfigError(f"{key} must be above 0, got {value!r}")
+    return value
+
+
 def load(path: Path | None = None) -> dict:
     path = path or config_path()
     cfg = dict(DEFAULTS)
     if path.exists():
         cfg.update(_read_file(path))
+    for key in DEFAULTS:
+        _check(key, cfg[key])
     return cfg
 
 
 def _coerce(key: str, value: str):
-    try:
-        if key in _INT_KEYS:
-            return int(value)
-        if key in _FLOAT_KEYS:
-            return float(value)
-    except ValueError as exc:
-        kind = "an integer" if key in _INT_KEYS else "a number"
-        raise ConfigError(f"{key} must be {kind}, got {value!r}") from exc
-    if value.lower() in ("true", "false"):
-        return value.lower() == "true"
-    return value
+    default = DEFAULTS[key]
+    if not isinstance(default, str):
+        try:
+            value = type(default)(value)
+        except ValueError:
+            kind = "an integer" if isinstance(default, int) else "a number"
+            raise ConfigError(f"{key} must be {kind}, got {value!r}") from None
+    return _check(key, value)
 
 
 def _dump_toml(data: dict) -> str:

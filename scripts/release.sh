@@ -45,6 +45,7 @@ uv run pytest -q
 echo "==> Bumping $LEVEL version"
 uv version --bump "$LEVEL"
 VERSION="$(uv version --short)"
+printf '__version__ = "%s"\n' "$VERSION" > src/mvw/__init__.py
 TAG="v$VERSION"
 
 if git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -53,7 +54,7 @@ if git rev-parse "$TAG" >/dev/null 2>&1; then
 fi
 
 echo "==> Committing and tagging $TAG"
-git add pyproject.toml uv.lock
+git add pyproject.toml uv.lock src/mvw/__init__.py
 git commit -m "release $VERSION"
 git tag -a "$TAG" -m "Release $VERSION"
 

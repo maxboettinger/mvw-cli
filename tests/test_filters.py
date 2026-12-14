@@ -1,7 +1,7 @@
 import pytest
 
 from mvw import filters
-from mvw.filters import dedup, exclude, latest_season, normalize_title
+from mvw.filters import compile_patterns, dedup, exclude, latest_season, normalize_title
 from mvw.models import MediathekResult
 
 
@@ -28,7 +28,7 @@ def _r(title, topic="Feuer und Flamme", **over):
 
 def test_exclude_matches_title_case_insensitive():
     rows = [_r("Folge 5"), _r("Folge 5 (Audiodeskription)")]
-    out = exclude(rows, ["audiodeskription"])
+    out = exclude(rows, compile_patterns(["audiodeskription"]))
     assert [r.title for r in out] == ["Folge 5"]
 
 

@@ -1,9 +1,15 @@
+import concurrent.futures
+import threading
+import time
+
 import httpx
+import pytest
 import respx
 from typer.testing import CliRunner
 
 import mvw.cli as cli
-from mvw.download import FFmpegMissingError
+from mvw import naming
+from mvw.download import DownloadError, FFmpegMissingError
 from mvw.models import MediathekResult, QueryInfo, QueryResult
 
 runner = CliRunner()
@@ -30,9 +36,11 @@ class FakeClient:
         self.rows = rows
 
     def query(self, payload):
-        return QueryResult(self.rows, QueryInfo(len(self.rows), len(self.rows), 1.0, ""))
+        return QueryResult(
+            self.rows, QueryInfo.from_api({"totalResults": len(self.rows), "searchEngineTime": 1.0})
+        )
 
-    def iter_all(self, payload, page_size=50, cap=None):
+    def iter_all(self, payload, page_size, cap=None):
         rows = self.rows if cap is None else self.rows[:cap]
         yield from rows
 
@@ -172,7 +180,7 @@ def test_download_skips_existing_valid_file(monkeypatch, tmp_path):
     second = runner.invoke(cli.app, args)
     assert second.exit_code == 0
     assert len(calls) == 1  # not downloaded again
-    assert "already exists, skipped" in second.stdout
+    assert "already exists, skipped" in second.output
 
 
 def test_download_redownloads_corrupt_file(monkeypatch, tmp_path):
@@ -188,8 +196,8 @@ def test_download_redownloads_corrupt_file(monkeypatch, tmp_path):
     second = runner.invoke(cli.app, args)  # sees size mismatch -> redownload
     assert second.exit_code == 0
     assert len(calls) == 2
-    assert "corrupted" in second.stdout
-    assert "redownloading" in second.stdout
+    assert "corrupted" in second.output
+    assert "redownloading" in second.output
 
 
 def test_download_force_redownloads_valid_file(monkeypatch, tmp_path):
@@ -203,7 +211,7 @@ def test_download_force_redownloads_valid_file(monkeypatch, tmp_path):
     forced = runner.invoke(cli.app, [*base, "--force"])
     assert forced.exit_code == 0
     assert len(calls) == 2  # downloaded again
-    assert "already exists" not in forced.stdout
+    assert "already exists" not in forced.output
 
 
 def test_download_prints_summary(monkeypatch, tmp_path):
@@ -215,10 +223,10 @@ def test_download_prints_summary(monkeypatch, tmp_path):
         ["download", "#Feuer und Flamme", "--resolution", "medium", "--output", str(tmp_path)],
     )
     assert result.exit_code == 0
-    assert "Done:" in result.stdout
-    assert "1 downloaded" in result.stdout
-    assert "0 skipped" in result.stdout
-    assert "0 redownloaded, 0 failed" in result.stdout
+    assert "Done:" in result.output
+    assert "1 downloaded" in result.output
+    assert "0 skipped" in result.output
+    assert "0 redownloaded, 0 failed" in result.output
 
 
 def test_overall_progress_counts_files_not_bytes():
@@ -348,3 +356,324 @@ def test_download_subtitles_use_de_suffix(monkeypatch, tmp_path):
     assert result.exit_code == 0
     written = sorted(p.name for p in tmp_path.rglob("*.de.ttml"))
     assert len(written) == 1
+
+
+@pytest.mark.parametrize("command", ["search", "download"])
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_limit_below_one_is_usage_error(monkeypatch, command, limit):
+    def fail(cfg):
+        raise AssertionError("API client built")
+
+    monkeypatch.setattr(cli, "_make_client", fail)
+    result = runner.invoke(cli.app, [command, "x", "--limit", limit])
+    assert result.exit_code == 2
+
+
+def test_run_uses_one_client(monkeypatch, tmp_path):
+    clients = []
+
+    def fake_size(url, **kwargs):
+        clients.append(kwargs["client"])
+        return 11
+
+    def fake_dl(url, dest, **kwargs):
+        clients.append(kwargs["client"])
+        dest.write_bytes(b"x" * 11)
+        return dest
+
+    monkeypatch.setattr(cli, "remote_size", fake_size)
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    plan = []
+    for name in ("a", "b"):
+        dest = tmp_path / f"{name}.mp4"
+        dest.write_bytes(b"short")
+        plan.append((dest, f"https://v/{name}.mp4", "medium", f"https://v/{name}.srt"))
+
+    cli._run_downloads(plan, subtitles=True)
+
+    assert len(clients) == 6  # per file: size probe, video, subtitle
+    assert all(c is clients[0] for c in clients)
+    assert isinstance(clients[0], httpx.Client)
+    assert clients[0].is_closed
+
+
+SUB_URL = "https://x/sub.vtt"
+FLAT = ["--resolution", "medium", "--template", "{ep_title}.{ext}"]
+
+
+def _existing_video_with_subtitle(monkeypatch, tmp_path):
+    rows = [
+        _r("Folge 1", size=11, url_video="https://v.mp4", url_video_hd="", url_subtitle=SUB_URL)
+    ]
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    monkeypatch.setattr(cli, "remote_size", lambda url, **kw: 11)
+    dest = tmp_path / "Folge 1.mp4"
+    dest.write_bytes(b"x" * 11)
+    return dest
+
+
+def _invoke(tmp_path, *extra):
+    return runner.invoke(cli.app, ["download", "#X", *FLAT, *extra, "-o", str(tmp_path)])
+
+
+def test_subtitles_fetched_when_video_already_exists(monkeypatch, tmp_path):
+    dest = _existing_video_with_subtitle(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(cli, "download_file", lambda url, d, **kw: calls.append(d))
+    result = _invoke(tmp_path, "--subtitles")
+    assert result.exit_code == 0
+    assert calls == [naming.subtitle_dest(dest, SUB_URL)]
+    assert "Done: 0 downloaded, 1 skipped" in result.output
+
+
+def test_existing_sidecar_not_refetched_on_skip(monkeypatch, tmp_path):
+    dest = _existing_video_with_subtitle(monkeypatch, tmp_path)
+    naming.subtitle_dest(dest, SUB_URL).write_text("WEBVTT")
+    calls = []
+    monkeypatch.setattr(cli, "download_file", lambda url, d, **kw: calls.append(d))
+    result = _invoke(tmp_path, "--subtitles")
+    assert result.exit_code == 0
+    assert calls == []
+
+
+def test_sidecar_failure_on_skip_only_warns(monkeypatch, tmp_path):
+    _existing_video_with_subtitle(monkeypatch, tmp_path)
+
+    def fail(url, dest, **kwargs):
+        raise DownloadError("nope")
+
+    monkeypatch.setattr(cli, "download_file", fail)
+    result = _invoke(tmp_path, "--subtitles")
+    assert result.exit_code == 0
+    assert "Folge 1.mp4 (subtitle) — failed: nope" in result.output
+
+
+def test_bad_subtitle_url_drops_only_the_sidecar(monkeypatch, tmp_path):
+    rows = [_r("Folge 1", url_subtitle="http://[bad/x.vtt")]
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    result = _invoke(tmp_path, "--subtitles", "--dry-run")
+    assert result.exit_code == 0
+    assert "Folge 1.mp4 (subtitle)" in result.output
+    assert "1 file(s) planned" in result.output
+
+
+def test_oserror_counts_as_failed(monkeypatch, tmp_path):
+    rows = [_r("Folge 1"), _r("Folge 2")]
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+
+    def fake_dl(url, dest, **kwargs):
+        if dest.name == "Folge 1.mp4":
+            raise OSError("disk full")
+        dest.write_bytes(b"x")
+        return dest
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    result = _invoke(tmp_path)
+    assert result.exit_code == 5
+    assert "failed: disk full" in result.output
+    assert "Done: 1 downloaded, 0 skipped, 0 redownloaded, 1 failed" in result.output
+
+
+def test_sidecar_oserror_only_warns(monkeypatch, tmp_path):
+    rows = [_r("Folge 1", url_subtitle=SUB_URL)]
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+
+    def fake_dl(url, dest, **kwargs):
+        if url == SUB_URL:
+            raise OSError("disk full")
+        dest.write_bytes(b"x")
+        return dest
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    result = _invoke(tmp_path, "--subtitles")
+    assert result.exit_code == 0
+    assert "Folge 1.mp4 (subtitle) — failed: disk full" in result.output
+    assert "Done: 1 downloaded" in result.output
+
+
+def _rows(*titles, **over):
+    return [_r(t, **over) for t in titles]
+
+
+def _recording_writer(seen):
+    def fake_dl(url, dest, **kwargs):
+        seen.append((url, dest.name))
+        dest.write_bytes(b"x" * 11)
+        return dest
+
+    return fake_dl
+
+
+def test_jobs_run_at_once(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2", "Folge 3", "Folge 4")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    barrier = threading.Barrier(4, timeout=5)
+
+    def fake_dl(url, dest, **kwargs):
+        barrier.wait()
+        dest.write_bytes(b"x")
+        return dest
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    result = _invoke(tmp_path, "--jobs", "4")
+    assert result.exit_code == 0
+    assert "Done: 4 downloaded" in result.output
+
+
+def test_jobs_1_keeps_plan_order(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2", "Folge 3")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    seen = []
+    monkeypatch.setattr(cli, "download_file", _recording_writer(seen))
+    result = _invoke(tmp_path, "--jobs", "1")
+    assert result.exit_code == 0
+    assert [name for _url, name in seen] == ["Folge 1.mp4", "Folge 2.mp4", "Folge 3.mp4"]
+
+
+@pytest.mark.parametrize("jobs", ["0", "17"])
+def test_jobs_out_of_range_is_usage_error(monkeypatch, jobs):
+    def fail(cfg):
+        raise AssertionError("API client built")
+
+    monkeypatch.setattr(cli, "_make_client", fail)
+    result = runner.invoke(cli.app, ["download", "x", "--jobs", jobs])
+    assert result.exit_code == 2
+
+
+def test_counts_with_mixed_outcomes(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2", "Folge 3", "Folge 4")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    monkeypatch.setattr(cli, "remote_size", lambda url, **kw: 11)
+    (tmp_path / "Folge 1.mp4").write_bytes(b"x" * 11)
+    (tmp_path / "Folge 2.mp4").write_bytes(b"x" * 5)
+
+    def fake_dl(url, dest, **kwargs):
+        if dest.name == "Folge 3.mp4":
+            raise DownloadError("boom")
+        dest.write_bytes(b"x" * 11)
+        return dest
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    result = _invoke(tmp_path, "--jobs", "4")
+    assert result.exit_code == 5
+    assert "Done: 1 downloaded, 1 skipped, 1 redownloaded, 1 failed" in result.output
+
+
+def test_interrupt_stops_running_transfers(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2", "Folge 3")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    started, ended = [], {}
+
+    def fake_dl(url, dest, *, on_progress, **kwargs):
+        started.append(dest.name)
+        t0 = time.monotonic()
+        try:
+            while time.monotonic() - t0 < 5:
+                on_progress(1, None)
+                time.sleep(0.01)
+        except DownloadError:
+            ended[dest.name] = time.monotonic() - t0
+            raise
+        ended[dest.name] = "ran out"
+        dest.write_bytes(b"x")
+        return dest
+
+    real_wait = concurrent.futures.wait
+    interrupted = []
+
+    def fake_wait(*args, **kwargs):
+        if len(started) >= 2 and not interrupted:
+            interrupted.append(True)
+            raise KeyboardInterrupt
+        return real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    monkeypatch.setattr(concurrent.futures, "wait", fake_wait)
+    result = _invoke(tmp_path, "--jobs", "2")
+    assert result.exit_code != 0
+    assert len(started) == 2
+    assert sorted(ended) == sorted(started)
+    assert all(isinstance(t, float) and t < 5 for t in ended.values())
+    assert "— downloaded" not in result.output
+
+
+def test_unexpected_error_stops_the_pool(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2", "Folge 3")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    started = []
+
+    def fake_dl(url, dest, **kwargs):
+        started.append(dest.name)
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    result = _invoke(tmp_path, "--jobs", "1")
+    assert isinstance(result.exception, RuntimeError)
+    assert started == ["Folge 1.mp4"]
+
+
+def test_case_only_duplicate_is_skipped(monkeypatch, tmp_path):
+    rows = _rows("Folge A", "folge a")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    seen = []
+    monkeypatch.setattr(cli, "download_file", _recording_writer(seen))
+    result = _invoke(tmp_path)
+    assert result.exit_code == 0
+    assert len(seen) == 1
+    assert "duplicate target folge a.mp4" in result.output
+
+
+def test_part_named_target_blocks_its_twin(monkeypatch, tmp_path):
+    rows = _rows("Film.part", "Film")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    seen = []
+    monkeypatch.setattr(cli, "download_file", _recording_writer(seen))
+    result = _invoke(tmp_path, "--template", "{ep_title}")
+    assert result.exit_code == 0
+    assert [name for _url, name in seen] == ["Film.part"]
+    assert "duplicate target Film " in result.output
+
+
+def test_shared_sidecar_fetched_once(monkeypatch, tmp_path):
+    rows = _rows("Film.a", "Film.b", url_subtitle=SUB_URL)
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    seen = []
+    monkeypatch.setattr(cli, "download_file", _recording_writer(seen))
+    result = _invoke(tmp_path, "--template", "{ep_title}", "--subtitles")
+    assert result.exit_code == 0
+    assert sorted(name for url, name in seen if url != SUB_URL) == ["Film.a", "Film.b"]
+    assert [name for url, name in seen if url == SUB_URL] == ["Film.de.vtt"]
+    assert result.output.count("⚠") == 1
+
+
+def test_unresolvable_folder_does_not_fail_planning(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+
+    def broken(path, *args, **kwargs):
+        raise OSError("loop")
+
+    monkeypatch.setattr(cli.os.path, "realpath", broken)
+    result = _invoke(tmp_path, "--dry-run")
+    assert result.exit_code == 0
+    assert "2 file(s) planned" in result.output
+
+
+def test_no_status_line_after_stop(monkeypatch, tmp_path):
+    rows = _rows("Folge 1", "Folge 2")
+    monkeypatch.setattr(cli, "_make_client", lambda cfg: FakeClient(rows))
+    second_started = threading.Event()
+
+    def fake_dl(url, dest, **kwargs):
+        if dest.name == "Folge 1.mp4":
+            second_started.wait(5)
+            raise RuntimeError("bug")
+        second_started.set()
+        time.sleep(0.2)  # the failing worker sets stop meanwhile; this transfer never polls it
+        dest.write_bytes(b"x")
+        return dest
+
+    monkeypatch.setattr(cli, "download_file", fake_dl)
+    result = _invoke(tmp_path, "--jobs", "2")
+    assert isinstance(result.exception, RuntimeError)
+    assert "— downloaded" not in result.output
