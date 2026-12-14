@@ -1,0 +1,157 @@
+{
+  "metrics": {
+    "build_s": {
+      "median": 0.46175208399654366,
+      "n": 3,
+      "spread": 0.005915561996516772,
+      "unit": "s"
+    },
+    "deps_dev": {
+      "median": 5,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "deps_locked": {
+      "median": 31,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "deps_runtime": {
+      "median": 4,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "download_files_ms": {
+      "median": 385.69341599941254,
+      "n": 5,
+      "spread": 10.263624979415908,
+      "unit": "ms"
+    },
+    "download_limit3_ms": {
+      "median": 40.28616700088605,
+      "n": 15,
+      "spread": 2.582000000984408,
+      "unit": "ms"
+    },
+    "download_plan_ms": {
+      "median": 173.58512501232326,
+      "n": 15,
+      "spread": 5.195249497774057,
+      "unit": "ms"
+    },
+    "import_cli_ms": {
+      "median": 65.74799999999999,
+      "n": 10,
+      "spread": 0.47674999999999557,
+      "unit": "ms"
+    },
+    "peak_rss_mb": {
+      "median": 51.53125,
+      "n": 3,
+      "spread": 0.140625,
+      "unit": "MiB"
+    },
+    "recheck_existing_ms": {
+      "median": 354.9443749943748,
+      "n": 10,
+      "spread": 22.615823276282754,
+      "unit": "ms"
+    },
+    "repo_files": {
+      "median": 44,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "repo_lines": {
+      "median": 3976,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "sdist_bytes": {
+      "median": 33748,
+      "n": 1,
+      "spread": 0,
+      "unit": "bytes"
+    },
+    "src_branches": {
+      "median": 252,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "src_files": {
+      "median": 11,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "src_sloc": {
+      "median": 1104,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "src_statements": {
+      "median": 762,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "startup_help_ms": {
+      "median": 118.63145799725316,
+      "n": 15,
+      "spread": 7.929644998512231,
+      "unit": "ms"
+    },
+    "startup_version_ms": {
+      "median": 93.58162499847822,
+      "n": 15,
+      "spread": 2.7615209837676957,
+      "unit": "ms"
+    },
+    "test_suite_s": {
+      "median": 2.264436792000197,
+      "n": 3,
+      "spread": 0.013834146011504345,
+      "unit": "s"
+    },
+    "tests_branches": {
+      "median": 20,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "tests_files": {
+      "median": 13,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "tests_sloc": {
+      "median": 910,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "tests_statements": {
+      "median": 644,
+      "n": 1,
+      "spread": 0,
+      "unit": "count"
+    },
+    "wheel_bytes": {
+      "median": 27567,
+      "n": 1,
+      "spread": 0,
+      "unit": "bytes"
+    }
+  },
+  "platform": "darwin",
+  "python": "3.13.5",
+  "schema": 1
+}
