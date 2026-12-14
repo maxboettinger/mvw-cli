@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from mvw.episodes import parse_se
 from mvw.models import MediathekResult
 
 _VARIANT_MARKERS = [
@@ -33,14 +34,13 @@ def compile_patterns(patterns: list[str]) -> list[re.Pattern[str]]:
     return compiled
 
 
-def exclude(results: list[MediathekResult], patterns: list[str]) -> list[MediathekResult]:
-    if not patterns:
-        return list(results)
-    compiled = compile_patterns(patterns)
+def exclude(
+    results: list[MediathekResult], patterns: list[re.Pattern[str]]
+) -> list[MediathekResult]:
     kept = []
     for r in results:
         haystack = f"{r.title}\n{r.topic}\n{r.description}"
-        if any(c.search(haystack) for c in compiled):
+        if any(c.search(haystack) for c in patterns):
             continue
         kept.append(r)
     return kept
@@ -64,8 +64,6 @@ def dedup(results: list[MediathekResult]) -> list[MediathekResult]:
 
 
 def latest_season(results: list[MediathekResult]) -> list[MediathekResult]:
-    from mvw.episodes import parse_se
-
     seasons = []
     for r in results:
         season, _ = parse_se(r.title)

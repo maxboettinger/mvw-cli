@@ -43,27 +43,17 @@ jobs:
       - run: uv sync --locked
 
       - run: uv run pytest -q
-
-  coverage:
-    name: Coverage
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        with:
-          enable-cache: true
-
-      - run: uv sync --locked
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python == '3.13') }}
 
       - run: uv run pytest -q --cov=mvw --cov-report=term-missing --cov-fail-under=90
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.13' }}
 
   # Single required status check for branch protection: green iff every job
   # above succeeded. Add new jobs to `needs` so protection keeps covering them.
   all-green:
     name: all-green
     if: always()
-    needs: [lint, test, coverage]
+    needs: [lint, test]
     runs-on: ubuntu-latest
     steps:
       # `if: always()` on the step too: without it, a cancelled run skips the

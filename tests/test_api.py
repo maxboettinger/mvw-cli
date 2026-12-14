@@ -118,3 +118,51 @@ def test_query_retries_transport_error_then_succeeds():
     result = MediathekClient(backoff_base=0).query({"queries": []})
     assert route.call_count == 2
     assert result.query_info.total_results == 1
+
+
+def _paged_server(total, clamp=None):
+    """Mock the API with `total` rows; return the list of (offset, size) requests."""
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        offset, size = body["offset"], body["size"]
+        seen.append((offset, size))
+        count = min(size, clamp or size, max(total - offset, 0))
+        rows = [_row(i) for i in range(offset, offset + count)]
+        return httpx.Response(200, json=_resp(rows, total))
+
+    respx.post(URL).mock(side_effect=handler)
+    return seen
+
+
+@respx.mock
+def test_iter_all_requests_only_the_cap():
+    seen = _paged_server(500)
+    got = list(MediathekClient().iter_all({"queries": []}, page_size=50, cap=3))
+    assert seen == [(0, 3)]
+    assert len(got) == 3
+
+
+@respx.mock
+def test_iter_all_last_page_is_trimmed():
+    seen = _paged_server(500)
+    got = list(MediathekClient().iter_all({"queries": []}, page_size=50, cap=120))
+    assert seen == [(0, 50), (50, 50), (100, 20)]
+    assert len(got) == 120
+
+
+@respx.mock
+def test_iter_all_survives_server_page_clamp():
+    seen = _paged_server(300, clamp=100)
+    got = list(MediathekClient().iter_all({"queries": []}, page_size=500, cap=200))
+    assert seen == [(0, 200), (100, 100)]
+    assert len(got) == 200
+
+
+@respx.mock
+def test_iter_all_without_cap_uses_page_size():
+    seen = _paged_server(120)
+    got = list(MediathekClient().iter_all({"queries": []}, page_size=50))
+    assert seen == [(0, 50), (50, 50), (100, 50)]
+    assert len(got) == 120
