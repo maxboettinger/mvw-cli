@@ -26,6 +26,9 @@ uv run mypy src                # type check
 uv run pytest -q --cov=mvw --cov-fail-under=90   # coverage gate
 ```
 
+CI runs the coverage gate inside the test matrix cell for ubuntu-latest with
+Python 3.13. There is no separate coverage job.
+
 `main` is protected: PRs can only merge once the `all-green` CI check passes.
 
 There is one opt-in test that hits the real MediathekViewWeb API:
@@ -33,6 +36,17 @@ There is one opt-in test that hits the real MediathekViewWeb API:
 ```bash
 uv run pytest -m live tests/test_live.py -v
 ```
+
+## Benchmark
+
+```bash
+uv run python scripts/bench.py
+```
+
+The command measures size, speed and complexity and compares each metric with
+`bench/baseline.json`. The last column says `better`, `worse` or `noise`. A
+change counts only when it is larger than the spread of both runs, so read
+`noise` as no change.
 
 ## Guidelines
 

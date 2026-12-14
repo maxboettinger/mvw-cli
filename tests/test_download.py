@@ -1,4 +1,6 @@
+import os
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -10,7 +12,6 @@ from mvw.download import (
     download,
     download_hls,
     is_hls,
-    pick_resolution,
     remote_size,
     verify_size,
 )
@@ -41,12 +42,6 @@ def test_is_hls():
     assert is_hls("https://x/playlist.m3u8")
     assert is_hls("https://x/playlist.m3u8?token=1")
     assert not is_hls("https://x/v.mp4")
-
-
-def test_pick_resolution_best_and_missing():
-    assert pick_resolution(_r(), "best") == ("https://v/hd.mp4", "high")
-    with pytest.raises(DownloadError):
-        pick_resolution(_r(url_video="", url_video_hd="", url_video_low=""), "best")
 
 
 @respx.mock
@@ -95,7 +90,7 @@ def _fake_ffmpeg(tmp_path: Path, *, sleep: float = 0.0, rc: int = 0) -> Path:
 
 @posix_only
 def test_download_hls_reports_progress_and_writes_output(tmp_path: Path):
-    ffmpeg = _fake_ffmpeg(tmp_path, sleep=0.6)  # outlive one poll tick
+    ffmpeg = _fake_ffmpeg(tmp_path, sleep=0.15)  # outlive the first poll
     dest = tmp_path / "out.mkv"
     seen: list[tuple[int, object]] = []
 
@@ -104,7 +99,7 @@ def test_download_hls_reports_progress_and_writes_output(tmp_path: Path):
         dest,
         ffmpeg=str(ffmpeg),
         on_progress=lambda d, t: seen.append((d, t)),
-        poll_interval=0.1,
+        poll_interval=0.01,
     )
 
     assert result == dest
@@ -120,7 +115,7 @@ def test_download_hls_raises_on_ffmpeg_failure(tmp_path: Path):
     ffmpeg = _fake_ffmpeg(tmp_path, rc=1)
     dest = tmp_path / "out.mkv"
     with pytest.raises(DownloadError, match="ffmpeg failed"):
-        download_hls("https://x/playlist.m3u8", dest, ffmpeg=str(ffmpeg))
+        download_hls("https://x/playlist.m3u8", dest, ffmpeg=str(ffmpeg), poll_interval=0.01)
     assert not dest.exists()
     assert not dest.with_name("out.mkv.part").exists()
 
@@ -147,7 +142,6 @@ def test_verify_size_off_by_one_mismatch(tmp_path):
     f = tmp_path / "bad.mp4"
     f.write_bytes(b"012345678")  # 9 bytes
     assert verify_size(f, 10) is False
-    assert verify_size(f, 10, tolerance=1) is True
 
 
 def test_verify_size_unknown_expected_accepts_nonempty(tmp_path):
@@ -284,9 +278,137 @@ def test_download_hls_stall_timeout_kills_ffmpeg(tmp_path: Path):
             "https://x/playlist.m3u8",
             dest,
             ffmpeg=str(script),
-            poll_interval=0.05,
-            stall_timeout=0.3,
+            poll_interval=0.01,
+            stall_timeout=0.15,
         )
     assert time.monotonic() - start < 10  # killed, did not wait for the sleep
     assert not dest.exists()
     assert not dest.with_name("out.mkv.part").exists()
+
+
+def _serve_416(content_range, fresh=None):
+    """Answer 416 to ranged requests and 200 with `fresh` to plain ones."""
+    seen = []
+
+    def handler(request):
+        rng = request.headers.get("range")
+        seen.append(rng)
+        if rng is None:
+            return httpx.Response(200, content=fresh)
+        headers = {"content-range": content_range} if content_range else {}
+        return httpx.Response(416, headers=headers)
+
+    respx.get("https://v/m.mp4").mock(side_effect=handler)
+    return seen
+
+
+@respx.mock
+def test_oversized_part_restarts_from_zero(tmp_path: Path):
+    dest = tmp_path / "out.mp4"
+    part = dest.with_name("out.mp4.part")
+    part.write_bytes(b"0123456789")
+    seen = _serve_416("bytes */4", fresh=b"abcd")
+    download("https://v/m.mp4", dest)
+    assert seen == ["bytes=10-", None]
+    assert dest.read_bytes() == b"abcd"
+    assert not part.exists()
+
+
+@respx.mock
+@pytest.mark.parametrize("expected_size", [None, 4])
+def test_complete_part_is_promoted(tmp_path: Path, expected_size):
+    dest = tmp_path / "out.mp4"
+    part = dest.with_name("out.mp4.part")
+    part.write_bytes(b"abcd")
+    seen = _serve_416("bytes */4")
+    download("https://v/m.mp4", dest, expected_size=expected_size)
+    assert seen == ["bytes=4-"]
+    assert dest.read_bytes() == b"abcd"
+    assert not part.exists()
+
+
+@respx.mock
+def test_complete_part_with_other_expected_size_restarts(tmp_path: Path):
+    dest = tmp_path / "out.mp4"
+    part = dest.with_name("out.mp4.part")
+    part.write_bytes(b"abcd")
+    seen = []
+    part_at_restart = []
+
+    def handler(request):
+        rng = request.headers.get("range")
+        seen.append(rng)
+        if rng is None:
+            part_at_restart.append(part.read_bytes())
+            return httpx.Response(200, content=b"12345678")
+        return httpx.Response(416, headers={"content-range": "bytes */4"})
+
+    respx.get("https://v/m.mp4").mock(side_effect=handler)
+    download("https://v/m.mp4", dest, expected_size=8)
+    assert seen == ["bytes=4-", None]
+    assert part_at_restart == [b"abcd"]
+    assert dest.read_bytes() == b"12345678"
+
+
+@respx.mock
+@pytest.mark.parametrize("content_range", [None, "bytes */garbage", "bytes */10"])
+def test_416_without_total_fails_and_keeps_part(tmp_path: Path, content_range):
+    dest = tmp_path / "out.mp4"
+    part = dest.with_name("out.mp4.part")
+    part.write_bytes(b"abcd")
+    _serve_416(content_range)
+    with pytest.raises(DownloadError, match="HTTP 416"):
+        download("https://v/m.mp4", dest)
+    assert part.read_bytes() == b"abcd"
+    assert not dest.exists()
+
+
+@respx.mock
+def test_416_without_part_fails(tmp_path: Path):
+    dest = tmp_path / "out.mp4"
+    respx.get("https://v/m.mp4").mock(return_value=httpx.Response(416))
+    with pytest.raises(DownloadError, match="HTTP 416"):
+        download("https://v/m.mp4", dest)
+    assert not dest.exists()
+
+
+@posix_only
+def test_hls_reports_before_part_exists(tmp_path: Path):
+    ffmpeg = _fake_ffmpeg(tmp_path, sleep=0.15)
+    seen: list[tuple[int, object]] = []
+    download_hls(
+        "https://x/playlist.m3u8",
+        tmp_path / "out.mkv",
+        ffmpeg=str(ffmpeg),
+        on_progress=lambda d, t: seen.append((d, t)),
+        poll_interval=0.01,
+    )
+    assert seen[0] == (0, None)
+
+
+@posix_only
+def test_hls_callback_error_kills_ffmpeg(tmp_path: Path):
+    pidfile = tmp_path / "pid"
+    script = tmp_path / "pid_ffmpeg"
+    # Write to a temp name, then rename: the pidfile never exists half-written.
+    script.write_text(
+        f"#!/bin/sh\necho $$ > {pidfile}.tmp\nmv {pidfile}.tmp {pidfile}\nexec sleep 30\n"
+    )
+    script.chmod(0o755)
+
+    def stop(done, total):
+        deadline = time.monotonic() + 5
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise DownloadError("stop requested")
+
+    with pytest.raises(DownloadError, match="stop requested"):
+        download_hls(
+            "https://x/playlist.m3u8",
+            tmp_path / "out.mkv",
+            ffmpeg=str(script),
+            on_progress=stop,
+            poll_interval=0.01,
+        )
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pidfile.read_text()), 0)

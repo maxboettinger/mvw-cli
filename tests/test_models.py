@@ -39,7 +39,7 @@ def test_resolve_best_prefers_hd_then_falls_back():
     assert r2.resolve_video("best") == ("https://v.mp4", "medium")
     r3 = MediathekResult.from_api(_sample(url_video_hd="", url_video=""))
     assert r3.resolve_video("high") == ("https://low.mp4", "low")
-    assert r3.resolution_present("high") is False
+    assert "high" not in r3.resolutions
 
 
 def test_query_info_from_api():

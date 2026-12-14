@@ -71,15 +71,12 @@ class MediathekResult:
             n /= 1024
         return f"{n:.1f} TB"
 
-    def resolution_present(self, tier: str) -> bool:
-        return bool(getattr(self, _TIER_TO_FIELD[tier], ""))
-
     @property
     def resolutions(self) -> list[str]:
-        return [t for t in ("low", "medium", "high") if self.resolution_present(t)]
+        return [t for t in ("low", "medium", "high") if getattr(self, _TIER_TO_FIELD[t])]
 
     def resolve_video(self, preference: str) -> tuple[str | None, str | None]:
-        for tier in _FALLBACK_ORDER.get(preference, _FALLBACK_ORDER["best"]):
+        for tier in _FALLBACK_ORDER[preference]:
             url = getattr(self, _TIER_TO_FIELD[tier], "")
             if url:
                 return url, tier
@@ -89,17 +86,13 @@ class MediathekResult:
 @dataclass
 class QueryInfo:
     total_results: int
-    result_count: int
     search_engine_time: float
-    filmliste_timestamp: str
 
     @classmethod
     def from_api(cls, d: dict) -> QueryInfo:
         return cls(
             total_results=int(d.get("totalResults", 0) or 0),
-            result_count=int(d.get("resultCount", 0) or 0),
             search_engine_time=float(d.get("searchEngineTime", 0) or 0),
-            filmliste_timestamp=str(d.get("filmlisteTimestamp", "") or ""),
         )
 
 
