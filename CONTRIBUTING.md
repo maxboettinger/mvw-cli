@@ -53,7 +53,7 @@ change counts only when it is larger than the spread of both runs, so read
 - Add or update tests for any behavior change; the suite is fast and mocked
   (httpx via respx), so there is no excuse. :)
 - User-facing errors must be friendly panels with a documented exit code —
-  never raw tracebacks. See the exit-code table in the README.
+  never raw tracebacks. See the [exit codes](docs/reference.md#exit-codes).
 - Record notable changes in `CHANGELOG.md` under **Unreleased**.
 
 ## Releasing (maintainers)

@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The README now shows how to preview a season before downloading it.
+  The [CLI reference](docs/reference.md) covers filters, filenames and exit codes.
 - Results go to stdout (search table, JSON, info, config, `--version`, the
   dry-run plan). Progress, status lines, warnings and the `Done:` summary go to
   stderr.
